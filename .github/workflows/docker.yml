@@ -1,0 +1,90 @@
+name: Test and publish API
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      - name: Test migrations, permissions and workflows
+        run: mvn verify -B -ntp
+
+  publish:
+    if: github.event_name != 'pull_request'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=raw,value=latest
+            type=sha,format=long
+      - name: Build and publish both architectures
+        uses: docker/build-push-action@v6
+        id: image
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Verify the published images, health and runtime user
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="api-probe-${GITHUB_RUN_ID}"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          for platform in linux/amd64 linux/arm64; do
+            docker run -d --name "$name" --platform "$platform" \
+              -p 127.0.0.1:18082:8082 \
+              -e 'DATABASE_URL=jdbc:h2:mem:probe;DB_CLOSE_DELAY=-1' "$IMAGE@$DIGEST"
+            ready=false
+            for attempt in $(seq 1 90); do
+              if curl --fail --silent http://127.0.0.1:18082/api/health > /tmp/api-health.json; then
+                ready=true
+                break
+              fi
+              sleep 2
+            done
+            if [ "$ready" != true ]; then docker logs "$name"; exit 1; fi
+            curl --fail --silent --dump-header /tmp/api-health.headers \
+              http://127.0.0.1:18082/api/health > /tmp/api-health.json
+            python3 -c 'import json; assert json.load(open("/tmp/api-health.json")) == {"status": "UP"}'
+            if grep -qi '^set-cookie:' /tmp/api-health.headers; then exit 1; fi
+            test "$(docker exec "$name" id -u)" = 10001
+            docker rm -f "$name"
+          done
