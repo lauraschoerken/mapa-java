@@ -22,15 +22,16 @@ public class BackupService {
     public record Preview(int rows, int existingUsers, Map<String, Integer> counts) {}
     private record Column(String name, int type, int size, int scale, boolean nullable) {}
     private static final List<String> TABLES = List.of("app_users", "custom_categories", "places", "visits", "saved_routes", "route_stops",
-        "review_groups", "group_members", "group_places", "shared_reviews", "place_lists", "list_places", "list_users", "list_groups", "presence_settings", "place_checkins");
+        "review_groups", "group_members", "group_places", "shared_reviews", "place_lists", "list_places", "list_users", "list_groups", "presence_settings", "place_checkins", "visit_attachments");
     private static final Map<String, String> REFERENCES = Map.ofEntries(
         Map.entry("owner_id", "app_users"), Map.entry("sender_id", "app_users"), Map.entry("recipient_id", "app_users"),
         Map.entry("user_id", "app_users"), Map.entry("custom_category_id", "custom_categories"), Map.entry("place_id", "places"),
         Map.entry("source_place_id", "places"), Map.entry("route_id", "saved_routes"), Map.entry("group_id", "review_groups"),
-        Map.entry("group_place_id", "group_places"), Map.entry("list_id", "place_lists"));
+        Map.entry("group_place_id", "group_places"), Map.entry("list_id", "place_lists"), Map.entry("visit_id", "visits"), Map.entry("shared_review_id", "shared_reviews"));
     private final JdbcTemplate db;
     private final String adminEmail;
-    public BackupService(JdbcTemplate db, @Value("${admin.email:}") String adminEmail) { this.db = db; this.adminEmail = adminEmail.trim().toLowerCase(Locale.ROOT); }
+    private final AttachmentService media;
+    public BackupService(JdbcTemplate db, @Value("${admin.email:}") String adminEmail, AttachmentService media) { this.db = db; this.adminEmail = adminEmail.trim().toLowerCase(Locale.ROOT); this.media = media; }
     public Snapshot export() {
         Map<String, List<Map<String, Object>>> data = new LinkedHashMap<>();
         for (String table : TABLES) {
@@ -47,7 +48,21 @@ public class BackupService {
             });
             data.put(table, rows);
         }
-        return new Snapshot("entre-sitios-backup", 1, data);
+        return new Snapshot("entre-sitios-backup", 2, data);
+    }
+    public Snapshot normalize(Snapshot input) {
+        if (input == null || !"entre-sitios-backup".equals(input.format()) || input.tables() == null) throw invalid();
+        if (input.version() == 2 && input.tables().keySet().equals(new HashSet<>(TABLES))) return input;
+        if (input.version() != 1 || !input.tables().keySet().equals(new HashSet<>(TABLES.subList(0, TABLES.size() - 1)))) throw invalid();
+        Map<String, List<Map<String, Object>>> data = new LinkedHashMap<>(input.tables());
+        List<Map<String, Object>> lists = data.get("place_lists");
+        if (lists == null) throw invalid();
+        data.put("place_lists", lists.stream().map(row -> {
+            if (row == null) throw invalid();
+            Map<String, Object> copy = new LinkedHashMap<>(row); copy.putIfAbsent("icon", "none"); return copy;
+        }).toList());
+        data.put("visit_attachments", List.of());
+        return new Snapshot(input.format(), 2, data);
     }
     private List<Column> columns(String table) {
         return db.query("SELECT * FROM " + table + " WHERE 1=0", rs -> {
@@ -93,9 +108,12 @@ public class BackupService {
         } catch (NumberFormatException | ArithmeticException | java.time.format.DateTimeParseException error) { throw invalid(); }
     }
     public Preview preview(Snapshot input) {
-        if (input == null || !"entre-sitios-backup".equals(input.format()) || input.version() != 1 || input.tables() == null
-            || !input.tables().keySet().equals(new HashSet<>(TABLES))) throw invalid();
+        return preview(input, true);
+    }
+    public Preview preview(Snapshot input, boolean verifyFiles) {
+        input = normalize(input);
         Map<String, Integer> counts = new LinkedHashMap<>();
+        Map<String, Integer> attachmentCounts = new HashMap<>();
         int total = 0;
         for (String table : TABLES) {
             List<Map<String, Object>> rows = input.tables().get(table);
@@ -115,6 +133,15 @@ public class BackupService {
                 if (table.equals("place_checkins") && (Double.parseDouble(row.get("accuracy").toString()) < 0 || Double.parseDouble(row.get("accuracy").toString()) > 15)) throw invalid();
                 if (table.equals("saved_routes") && !Set.of("DRIVING", "WALKING").contains(row.get("mode"))) throw invalid();
                 if (table.equals("presence_settings") && !Set.of("OFF", "ASK", "AUTO").contains(row.get("mode"))) throw invalid();
+                if (table.equals("place_lists") && !ListService.ICONS.contains(row.get("icon"))) throw invalid();
+                if (table.equals("visit_attachments")) {
+                    if (!Set.of("PHOTO", "RECEIPT").contains(row.get("kind")) || (row.get("visit_id") == null) == (row.get("shared_review_id") == null)) throw invalid();
+                    String target = row.get("visit_id") == null ? "review:" + id(row.get("shared_review_id")) : "visit:" + id(row.get("visit_id"));
+                    if (attachmentCounts.merge(target, 1, Integer::sum) > AttachmentService.MAX_COUNT) throw invalid();
+                    if (id(row.get("size")) < 1 || id(row.get("size")) > AttachmentService.MAX_FILE) throw invalid();
+                    media.path(row.get("storage_key").toString());
+                    if (!row.get("sha256").toString().matches("[0-9a-f]{64}") || row.get("name").toString().codePoints().anyMatch(Character::isISOControl)) throw invalid();
+                }
                 for (String field : List.of("rating", "food_rating", "atmosphere_rating", "service_rating")) {
                     if (row.get(field) != null) {
                         int value = new BigDecimal(row.get(field).toString()).intValueExact();
@@ -159,6 +186,14 @@ public class BackupService {
                     var place = indexed.get("places").get(id(row.get("place_id")));
                     if (id(list.get("owner_id")) != id(place.get("owner_id"))) throw invalid();
                 }
+                if (table.equals("visit_attachments")) {
+                    long uploader;
+                    if (row.get("visit_id") != null) {
+                        var visit = indexed.get("visits").get(id(row.get("visit_id")));
+                        uploader = id(indexed.get("places").get(id(visit.get("place_id"))).get("owner_id"));
+                    } else uploader = id(indexed.get("shared_reviews").get(id(row.get("shared_review_id"))).get("sender_id"));
+                    if (uploader != id(row.get("owner_id"))) throw invalid();
+                }
             }
         }
         for (Long routeId : indexed.get("saved_routes").keySet()) {
@@ -177,6 +212,7 @@ public class BackupService {
                 || !user.get("password_hash").toString().matches("^\\$2[aby]\\$\\d{2}\\$.{53}$")) throw invalid();
             if (db.queryForObject("SELECT COUNT(*) FROM app_users WHERE email=?", Long.class, email) > 0) existing++;
         }
+        if (verifyFiles) media.validateRows(input.tables().get("visit_attachments"), null);
         return new Preview(total, existing, counts);
     }
     public Preview restore(Restore request) {
@@ -185,8 +221,10 @@ public class BackupService {
     }
     private Preview apply(Restore request) {
         if (request == null || request.mode() == null || !"RESTAURAR".equals(request.confirmation())) throw invalid();
+        request = new Restore(normalize(request.backup()), request.mode(), request.confirmation());
         Preview preview = preview(request.backup());
         if (request.mode() == Mode.REPLACE) {
+            media.cleanupAfterCommit(db.queryForList("SELECT DISTINCT storage_key FROM visit_attachments", String.class));
             if (!adminEmail.isBlank() && request.backup().tables().get("app_users").stream().noneMatch(row -> adminEmail.equals(row.get("email"))))
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "La copia debe incluir la cuenta administradora configurada");
             List<String> reverse = new ArrayList<>(TABLES); Collections.reverse(reverse);

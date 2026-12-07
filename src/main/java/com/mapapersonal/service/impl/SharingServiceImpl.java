@@ -22,9 +22,11 @@ public class SharingServiceImpl implements SharingService {
     private final MemberRepository members;
     private final GroupPlaceRepository places;
     private final SharedReviewRepository reviews;
+    private final AttachmentService media;
     public SharingServiceImpl(UserRepository users, AtlasService atlas, GroupRepository groups, MemberRepository members,
-                              GroupPlaceRepository places, SharedReviewRepository reviews) {
+                              GroupPlaceRepository places, SharedReviewRepository reviews, AttachmentService media) {
         this.users = users; this.atlas = atlas; this.groups = groups; this.members = members; this.places = places; this.reviews = reviews;
+        this.media = media;
     }
     private ResponseStatusException notFound() { return new ResponseStatusException(HttpStatus.NOT_FOUND, "No se ha encontrado el recurso"); }
     private Long owner(String email) { return users.findByEmail(email).orElseThrow(this::notFound).id; }
@@ -74,12 +76,12 @@ public class SharingServiceImpl implements SharingService {
         }
         members.delete(members.findByGroupIdAndUserId(groupId, userId).orElseThrow(this::notFound));
     }
-    public void deleteGroup(String email, Long groupId) { groups.delete(owned(owner(email), groupId)); }
+    public void deleteGroup(String email, Long groupId) { var group = owned(owner(email), groupId); media.removingGroup(groupId); groups.delete(group); }
     private SharedReviewView view(SharedReview review) {
         return new SharedReviewView(review.id, review.senderId, users.findById(review.senderId).orElseThrow(this::notFound).displayName,
             review.recipientId, review.recipientId == null ? null : users.findById(review.recipientId).orElseThrow(this::notFound).displayName,
             review.groupPlaceId, review.name, review.category, review.categoryLabel, review.address, review.latitude, review.longitude, review.visitedOn,
-            review.rating, review.foodRating, review.atmosphereRating, review.serviceRating, review.notes, review.wouldReturn);
+            review.rating, review.foodRating, review.atmosphereRating, review.serviceRating, review.notes, review.wouldReturn, media.shared(review.id));
     }
     public List<SharedReviewView> shared(String email) {
         Long userId = owner(email);
@@ -154,7 +156,9 @@ public class SharingServiceImpl implements SharingService {
             review.groupPlaceId = target.id;
             location(review, target.name, target.category, target.categoryLabel, target.address, target.latitude, target.longitude);
         }
-        return view(reviews.save(review));
+        reviews.saveAndFlush(review);
+        media.share(visit.id, review.id, input.includePhotos(), input.includeReceipts());
+        return view(review);
     }
     public SharedReviewView addReview(String email, Long groupId, Long placeId, ReviewInput input) {
         Long userId = owner(email); member(userId, groupId);
@@ -171,6 +175,7 @@ public class SharingServiceImpl implements SharingService {
             GroupPlace place = places.findById(review.groupPlaceId).orElseThrow(this::notFound);
             owned(userId, place.groupId);
         }
+        media.removingReview(reviewId);
         reviews.delete(review);
     }
 }

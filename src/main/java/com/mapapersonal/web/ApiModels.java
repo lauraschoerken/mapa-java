@@ -51,6 +51,11 @@ public final class ApiModels {
         @NotNull @Size(max = 4000) String notes,
         @DecimalMin("0") @Digits(integer = 8, fraction = 2) BigDecimal cost,
         boolean wouldReturn) {}
+    public record AttachmentView(Long id, com.mapapersonal.service.impl.AttachmentService.Kind kind, String name,
+                                 String contentType, long size, String url) {}
+    public record VisitView(Long id, Long placeId, LocalDate visitedOn, int rating, Integer foodRating,
+        Integer atmosphereRating, Integer serviceRating, String companions, String notes, BigDecimal cost,
+        boolean wouldReturn, List<AttachmentView> attachments) {}
     public record RouteInput(
         @NotBlank @Size(max = 120) String name,
         @NotNull @Size(min = 2, max = 12) List<@NotNull Long> stopIds, SavedRoute.Mode mode) {
@@ -75,7 +80,10 @@ public final class ApiModels {
     public record GroupInput(@NotBlank @Size(max = 120) String name) {}
     public record PlaceEntry(@NotNull @Valid PlaceInput place, @Valid VisitInput visit,
                              @Positive Long groupId, @Positive Long groupPlaceId, boolean includeNotes,
-                             @Size(max = 100) List<@NotNull @Positive Long> listIds) {
+                             @Size(max = 100) List<@NotNull @Positive Long> listIds, boolean includePhotos, boolean includeReceipts) {
+        public PlaceEntry(PlaceInput place, VisitInput visit, Long groupId, Long groupPlaceId, boolean includeNotes, List<Long> listIds) {
+            this(place, visit, groupId, groupPlaceId, includeNotes, listIds, false, false);
+        }
         public PlaceEntry(PlaceInput place, VisitInput visit, Long groupId, Long groupPlaceId, boolean includeNotes) {
             this(place, visit, groupId, groupPlaceId, includeNotes, null);
         }
@@ -94,7 +102,12 @@ public final class ApiModels {
     public record MapLinkView(String url) {}
     public record JoinGroup(@NotBlank @Size(max = 64) String inviteCode) {}
     public record GroupView(Long id, String name, Long ownerId, String inviteCode, long memberCount) {}
-    public record ShareInput(@Email @Size(max = 254) String recipientEmail, Long groupId, Long groupPlaceId, boolean includeNotes) {}
+    public record ShareInput(@Email @Size(max = 254) String recipientEmail, Long groupId, Long groupPlaceId,
+                             boolean includeNotes, boolean includePhotos, boolean includeReceipts) {
+        public ShareInput(String recipientEmail, Long groupId, Long groupPlaceId, boolean includeNotes) {
+            this(recipientEmail, groupId, groupPlaceId, includeNotes, false, false);
+        }
+    }
     public record ReviewInput(
         @NotNull @PastOrPresent LocalDate visitedOn, @Min(1) @Max(10) int rating,
         @Min(1) @Max(10) Integer foodRating, @Min(1) @Max(10) Integer atmosphereRating,
@@ -102,7 +115,7 @@ public final class ApiModels {
     public record SharedReviewView(Long id, Long senderId, String senderName, Long recipientId, String recipientName,
         Long groupPlaceId, String name, Place.Category category, String categoryLabel, String address, double latitude, double longitude,
         LocalDate visitedOn, int rating, Integer foodRating, Integer atmosphereRating, Integer serviceRating,
-        String notes, boolean wouldReturn) {}
+        String notes, boolean wouldReturn, List<AttachmentView> attachments) {}
     public record GroupPlaceView(Long id, String name, Place.Category category, String categoryLabel, String address,
         double latitude, double longitude, Ratings ratings, List<SharedReviewView> reviews) {}
     public record Step(String instruction, double distance) {}

@@ -13,12 +13,13 @@ import java.util.*;
 @Service
 @Transactional
 public class ListService {
-    public record Input(@NotBlank @Size(max = 120) String name) {}
+    public static final Set<String> ICONS = Set.of("none", "pin", "heart", "star", "ban", "return", "shop", "food", "coffee", "icecream", "cinema", "nature", "hotel", "plane", "home");
+    public record Input(@NotBlank @Size(max = 120) String name, @Size(max = 24) String icon) {}
     public record Share(boolean publicEnabled, @NotNull @Size(max = 100) List<@Email @NotBlank String> emails,
                         @NotNull @Size(max = 100) List<@NotNull @Positive Long> groupIds) {}
-    public record View(Long id, String name, boolean owned, String publicToken, List<Long> placeIds, List<String> emails, List<Long> groupIds) {}
+    public record View(Long id, String name, boolean owned, String publicToken, List<Long> placeIds, List<String> emails, List<Long> groupIds, String icon) {}
     public record Site(Long id, String name, String category, String categoryLabel, String address, double latitude, double longitude) {}
-    public record Contents(String name, List<Site> places) {}
+    public record Contents(String name, List<Site> places, String icon) {}
     private final JdbcTemplate db;
     private final UserRepository users;
     public ListService(JdbcTemplate db, UserRepository users) { this.db = db; this.users = users; }
@@ -36,16 +37,25 @@ public class ListService {
     }
     public List<View> lists(String email) {
         Long userId = user(email);
-        return db.query("SELECT id,name,owner_id,public_token FROM place_lists ORDER BY name", (row, index) -> {
+        return db.query("SELECT id,name,owner_id,public_token,icon FROM place_lists ORDER BY LOWER(name),id", (row, index) -> {
             Long id = row.getLong("id");
             boolean owned = row.getLong("owner_id") == userId;
             return accessible(id, userId) ? new View(id, row.getString("name"), owned, owned ? row.getString("public_token") : null,
                 db.queryForList("SELECT place_id FROM list_places WHERE list_id=? ORDER BY place_id", Long.class, id),
                 owned ? db.queryForList("SELECT u.email FROM list_users a JOIN app_users u ON u.id=a.user_id WHERE a.list_id=?", String.class, id) : List.of(),
-                owned ? db.queryForList("SELECT group_id FROM list_groups WHERE list_id=?", Long.class, id) : List.of()) : null;
+                owned ? db.queryForList("SELECT group_id FROM list_groups WHERE list_id=?", Long.class, id) : List.of(), row.getString("icon")) : null;
         }).stream().filter(Objects::nonNull).toList();
     }
     public Long create(String email, String name) {
+        return create(email, name, null);
+    }
+    private String icon(String value) {
+        String chosen = value == null ? "none" : value;
+        if (!ICONS.contains(chosen)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Elige un icono de la lista");
+        return chosen;
+    }
+    public Long create(String email, String name, String icon) {
+        String chosen = icon(icon);
         Long userId = user(email);
         String trimmed = name.trim();
         if (trimmed.isBlank() || trimmed.length() > 120) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Revisa el nombre de la lista");
@@ -53,8 +63,8 @@ public class ListService {
         if (!existing.isEmpty()) return existing.get(0);
         GeneratedKeyHolder key = new GeneratedKeyHolder();
         db.update(connection -> {
-            var statement = connection.prepareStatement("INSERT INTO place_lists(owner_id,name) VALUES (?,?)", new String[]{"id"});
-            statement.setLong(1, userId); statement.setString(2, trimmed); return statement;
+            var statement = connection.prepareStatement("INSERT INTO place_lists(owner_id,name,icon) VALUES (?,?,?)", new String[]{"id"});
+            statement.setLong(1, userId); statement.setString(2, trimmed); statement.setString(3, chosen); return statement;
         }, key);
         return Objects.requireNonNull(key.getKey()).longValue();
     }
@@ -76,11 +86,15 @@ public class ListService {
     }
     public void delete(String email, Long id) { owned(id, user(email)); db.update("DELETE FROM place_lists WHERE id=?", id); }
     public void rename(String email, Long id, String name) {
+        rename(email, id, name, null);
+    }
+    public void rename(String email, Long id, String name, String icon) {
         owned(id, user(email));
         if (name.trim().isBlank()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Revisa el nombre de la lista");
         if (db.queryForObject("SELECT COUNT(*) FROM place_lists WHERE owner_id=? AND LOWER(name)=LOWER(?) AND id<>?", Long.class, user(email), name.trim(), id) > 0)
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Ya tienes una lista con ese nombre");
         db.update("UPDATE place_lists SET name=? WHERE id=?", name.trim(), id);
+        if (icon != null) db.update("UPDATE place_lists SET icon=? WHERE id=?", icon(icon), id);
     }
     public void share(String email, Long id, Share input) {
         Long userId = user(email); owned(id, userId);
@@ -112,6 +126,7 @@ public class ListService {
                 FROM list_places lp JOIN places p ON p.id=lp.place_id LEFT JOIN custom_categories c ON c.id=p.custom_category_id
                 WHERE lp.list_id=? ORDER BY p.name
                 """, (row, index) -> new Site(row.getLong("id"), row.getString("name"), row.getString("category"),
-                row.getString("category_label"), row.getString("address"), row.getDouble("latitude"), row.getDouble("longitude")), id));
+                row.getString("category_label"), row.getString("address"), row.getDouble("latitude"), row.getDouble("longitude")), id),
+            db.queryForObject("SELECT icon FROM place_lists WHERE id=?", String.class, id));
     }
 }

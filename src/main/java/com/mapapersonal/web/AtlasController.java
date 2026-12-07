@@ -21,8 +21,30 @@ public class AtlasController {
     private final PlaceWorkflow workflow;
     private final SharingService sharing;
     private final GoogleMapLinks links;
-    public AtlasController(AtlasService atlas, MapProvider maps, PlaceWorkflow workflow, SharingService sharing, GoogleMapLinks links) {
+    private final com.mapapersonal.service.impl.AttachmentService media;
+    public AtlasController(AtlasService atlas, MapProvider maps, PlaceWorkflow workflow, SharingService sharing, GoogleMapLinks links, com.mapapersonal.service.impl.AttachmentService media) {
         this.atlas = atlas; this.maps = maps; this.workflow = workflow; this.sharing = sharing; this.links = links;
+        this.media = media;
+    }
+    @RequestMapping(value="/places/entry", method=RequestMethod.POST, consumes="multipart/form-data") @ResponseStatus(HttpStatus.CREATED)
+    public PlaceView createMediaEntry(Authentication auth, @Valid @RequestPart PlaceEntry entry,
+        @RequestPart(required=false) List<org.springframework.web.multipart.MultipartFile> photos, @RequestPart(required=false) List<org.springframework.web.multipart.MultipartFile> receipts) {
+        return workflow.save(auth.getName(), null, entry, photos == null ? List.of() : photos, receipts == null ? List.of() : receipts);
+    }
+    @RequestMapping(value="/places/{id}/entry", method=RequestMethod.PUT, consumes="multipart/form-data")
+    public PlaceView updateMediaEntry(Authentication auth, @PathVariable Long id, @Valid @RequestPart PlaceEntry entry,
+        @RequestPart(required=false) List<org.springframework.web.multipart.MultipartFile> photos, @RequestPart(required=false) List<org.springframework.web.multipart.MultipartFile> receipts) {
+        return workflow.save(auth.getName(), id, entry, photos == null ? List.of() : photos, receipts == null ? List.of() : receipts);
+    }
+    @PostMapping(value="/places/{placeId}/visits", consumes="multipart/form-data") @ResponseStatus(HttpStatus.CREATED)
+    public VisitView createMediaVisit(Authentication auth, @PathVariable Long placeId, @Valid @RequestPart VisitInput visit,
+        @RequestPart(required=false) List<org.springframework.web.multipart.MultipartFile> photos, @RequestPart(required=false) List<org.springframework.web.multipart.MultipartFile> receipts) {
+        return workflow.saveVisit(auth.getName(), placeId, null, visit, photos == null ? List.of() : photos, receipts == null ? List.of() : receipts);
+    }
+    @PutMapping(value="/places/{placeId}/visits/{id}", consumes="multipart/form-data")
+    public VisitView updateMediaVisit(Authentication auth, @PathVariable Long placeId, @PathVariable Long id, @Valid @RequestPart VisitInput visit,
+        @RequestPart(required=false) List<org.springframework.web.multipart.MultipartFile> photos, @RequestPart(required=false) List<org.springframework.web.multipart.MultipartFile> receipts) {
+        return workflow.saveVisit(auth.getName(), placeId, id, visit, photos == null ? List.of() : photos, receipts == null ? List.of() : receipts);
     }
 
     @PostMapping("/places/entry") @ResponseStatus(HttpStatus.CREATED)
@@ -47,7 +69,7 @@ public class AtlasController {
     @DeleteMapping("/places/{id}") @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deletePlace(Authentication auth, @PathVariable Long id) { atlas.deletePlace(auth.getName(), id); }
     @GetMapping("/places/{placeId}/visits")
-    public List<Visit> visits(Authentication auth, @PathVariable Long placeId) { return atlas.visits(auth.getName(), placeId); }
+    public List<VisitView> visits(Authentication auth, @PathVariable Long placeId) { return media.views(atlas.visits(auth.getName(), placeId)); }
     @PostMapping("/places/{placeId}/visits") @ResponseStatus(HttpStatus.CREATED)
     public Visit createVisit(Authentication auth, @PathVariable Long placeId, @Valid @RequestBody VisitInput input) { return atlas.saveVisit(auth.getName(), placeId, null, input); }
     @PutMapping("/places/{placeId}/visits/{id}")

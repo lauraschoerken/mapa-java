@@ -23,10 +23,12 @@ public class AtlasServiceImpl implements AtlasService {
     private final RouteRepository routes;
     private final CategoryRepository categories;
     private final org.springframework.jdbc.core.JdbcTemplate db;
+    private final AttachmentService media;
 
-    public AtlasServiceImpl(UserRepository users, PlaceRepository places, VisitRepository visits, RouteRepository routes, CategoryRepository categories, org.springframework.jdbc.core.JdbcTemplate db) {
+    public AtlasServiceImpl(UserRepository users, PlaceRepository places, VisitRepository visits, RouteRepository routes, CategoryRepository categories, org.springframework.jdbc.core.JdbcTemplate db, AttachmentService media) {
         this.users = users; this.places = places; this.visits = visits; this.routes = routes; this.categories = categories;
         this.db = db;
+        this.media = media;
     }
     private Long owner(String email) { return users.findByEmail(email).orElseThrow(this::notFound).id; }
     private ResponseStatusException notFound() { return new ResponseStatusException(HttpStatus.NOT_FOUND, "No se ha encontrado el recurso"); }
@@ -88,6 +90,7 @@ public class AtlasServiceImpl implements AtlasService {
         if (routes.findByOwnerIdOrderByIdDesc(place.ownerId).stream().anyMatch(route -> route.stopIds.contains(id))) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Quita este lugar de tus rutas antes de eliminarlo");
         }
+        media.removingPlace(id);
         visits.deleteByPlaceId(id);
         places.delete(place);
     }
@@ -108,6 +111,7 @@ public class AtlasServiceImpl implements AtlasService {
     }
     public void deleteVisit(String email, Long placeId, Long id) {
         place(email, placeId);
+        media.removingVisit(id);
         visits.delete(visits.findByIdAndPlaceId(id, placeId).orElseThrow(this::notFound));
     }
     private SavedRoute route(String email, Long id) { return routes.findByIdAndOwnerId(id, owner(email)).orElseThrow(this::notFound); }

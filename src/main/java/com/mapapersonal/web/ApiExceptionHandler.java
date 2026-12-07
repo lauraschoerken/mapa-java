@@ -13,6 +13,16 @@ import java.util.Map;
 @RestControllerAdvice
 public class ApiExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
+    @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
+    ResponseEntity<Map<String, String>> uploadSize() {
+        return ResponseEntity.status(413).body(Map.of("message", "El archivo supera el límite permitido"));
+    }
+    @ExceptionHandler({org.springframework.web.multipart.support.MissingServletRequestPartException.class,
+        org.springframework.web.bind.MissingServletRequestParameterException.class,
+        org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class})
+    ResponseEntity<Map<String, String>> multipartBinding() {
+        return ResponseEntity.badRequest().body(Map.of("message", "Formato de datos no válido"));
+    }
 
     @ExceptionHandler(ResponseStatusException.class)
     ResponseEntity<Map<String, String>> status(ResponseStatusException error) {

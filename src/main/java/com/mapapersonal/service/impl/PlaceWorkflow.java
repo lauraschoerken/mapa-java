@@ -18,22 +18,35 @@ public class PlaceWorkflow {
     private final AtlasService atlas;
     private final SharingService sharing;
     private final ListService lists;
-    public PlaceWorkflow(AtlasService atlas, SharingService sharing, ListService lists) { this.atlas = atlas; this.sharing = sharing; this.lists = lists; }
+    private final AttachmentService media;
+    public PlaceWorkflow(AtlasService atlas, SharingService sharing, ListService lists, AttachmentService media) { this.atlas = atlas; this.sharing = sharing; this.lists = lists; this.media = media; }
 
     public PlaceView save(String email, Long id, PlaceEntry input) {
+        return save(email, id, input, List.of(), List.of());
+    }
+    public PlaceView save(String email, Long id, PlaceEntry input, List<org.springframework.web.multipart.MultipartFile> photos,
+                          List<org.springframework.web.multipart.MultipartFile> receipts) {
         if (input.groupPlaceId() != null && input.groupId() == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Elige un grupo");
         }
         PlaceView saved = atlas.savePlace(email, id, input.place());
         if (input.listIds() != null) lists.assign(email, saved.id(), input.listIds());
         Visit visit = input.visit() == null ? null : atlas.saveVisit(email, saved.id(), null, input.visit());
+        if (visit == null && (!photos.isEmpty() || !receipts.isEmpty())) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Añade una visita para guardar archivos");
+        if (visit != null) media.add(email, saved.id(), visit.id, photos, receipts);
         if (input.groupId() != null) {
             Long target = sharing.addPlace(email, input.groupId(), saved.id(), input.groupPlaceId());
             if (visit != null) {
-                sharing.shareVisit(email, saved.id(), visit.id, new ShareInput(null, input.groupId(), target, input.includeNotes()));
+                sharing.shareVisit(email, saved.id(), visit.id, new ShareInput(null, input.groupId(), target, input.includeNotes(), input.includePhotos(), input.includeReceipts()));
             }
         }
         return atlas.places(email).stream().filter(place -> place.id().equals(saved.id())).findFirst().orElseThrow();
+    }
+    public VisitView saveVisit(String email, Long placeId, Long id, VisitInput input, List<org.springframework.web.multipart.MultipartFile> photos,
+                               List<org.springframework.web.multipart.MultipartFile> receipts) {
+        Visit saved = atlas.saveVisit(email, placeId, id, input);
+        media.add(email, placeId, saved.id, photos, receipts);
+        return media.views(List.of(saved)).get(0);
     }
 
     public ImportResult importPlaces(String email, ImportInput input) {
