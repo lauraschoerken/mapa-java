@@ -76,8 +76,18 @@ class AtlasApiTest {
             .andExpect(status().isNoContent()).andExpect(content().string(""));
         String token = lists.lists(owner).get(0).publicToken();
         mvc.perform(get("/api/public/lists/" + token)).andExpect(status().isOk()).andExpect(jsonPath("$.places[0].name").value("Privado"))
-            .andExpect(jsonPath("$.places[0].notes").doesNotExist()).andExpect(jsonPath("$.places[0].ratings").doesNotExist());
+            .andExpect(jsonPath("$.places[0].notes").doesNotExist()).andExpect(jsonPath("$.places[0].ratings").doesNotExist())
+            .andExpect(jsonPath("$.places[0].reviews.length()").value(0)).andExpect(jsonPath("$.ownerName").doesNotExist());
+        mvc.perform(get("/api/lists/" + list).with(user(member))).andExpect(status().isNotFound());
+        mvc.perform(get("/api/invitations").with(user(member))).andExpect(jsonPath("$.lists[0].id").value(list))
+            .andExpect(jsonPath("$.lists[0].placeCount").value(1));
+        assertThat(lists.lists(owner).get(0).members()).singleElement().satisfies(item -> assertThat(item.state()).isEqualTo("PENDING"));
+        mvc.perform(post("/api/invitations/lists/" + list).with(user(member)).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"accept\":true}")).andExpect(status().isNoContent());
+        mvc.perform(get("/api/invitations").with(user(member))).andExpect(jsonPath("$.lists.length()").value(0));
         mvc.perform(get("/api/lists/" + list).with(user(member))).andExpect(status().isOk());
+        lists.share(owner, list, new com.mapapersonal.service.impl.ListService.Share(true, List.of(member), List.of()));
+        assertThat(lists.lists(owner).get(0).members().get(0).state()).isEqualTo("ACCEPTED");
         mvc.perform(get("/api/lists/" + list).with(user("lists-outsider@example.test"))).andExpect(status().isNotFound());
         mvc.perform(delete("/api/lists/" + list).with(user(member)).with(csrf())).andExpect(status().isNotFound());
         Long second = place(owner, "Nuevo directo"); lists.add(owner, list, second);

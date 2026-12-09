@@ -76,7 +76,7 @@ public final class ApiModels {
     public record PlaceView(Long id, String name, Place.Category category, String address,
                             double latitude, double longitude, Place.Status status, String notes,
                             boolean favorite, boolean recurrent, Ratings ratings, AddressParts addressParts,
-                            Long customCategoryId, String customCategoryName) {}
+                            Long customCategoryId, String customCategoryName, List<String> photos) {}
     public record GroupInput(@NotBlank @Size(max = 120) String name) {}
     public record PlaceEntry(@NotNull @Valid PlaceInput place, @Valid VisitInput visit,
                              @Positive Long groupId, @Positive Long groupPlaceId, boolean includeNotes,

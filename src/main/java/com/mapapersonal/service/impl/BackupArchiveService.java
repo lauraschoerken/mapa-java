@@ -37,9 +37,14 @@ public class BackupArchiveService {
         for (var row : snapshot.tables().get("visit_attachments")) keys.add(row.get("storage_key").toString());
         return keys;
     }
+    /**
+     * The capture is opened before the database snapshot so that files referenced by it cannot be deleted until the
+     * ZIP is complete. Each file is hashed while it is written and must match the captured row.
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
     public Path export() {
         Path directory = null;
-        try {
+        try (var capture = media.capture()) {
             var snapshot = backups.export();
             backups.preview(snapshot, false);
             var keys = keys(snapshot);
@@ -49,17 +54,24 @@ public class BackupArchiveService {
             for (String key : keys) size = Math.addExact(size, Files.size(media.path(key)));
             if (size > MAX_ARCHIVE) throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "La copia supera 500 MB");
             media.validateRows(snapshot.tables().get("visit_attachments"), null);
+            Map<String, String> expected = new HashMap<>();
+            for (var row : snapshot.tables().get("visit_attachments")) expected.put(row.get("storage_key").toString(), row.get("sha256").toString());
             directory = media.temporary(".backup-");
             Path archive = directory.resolve("backup.zip");
             try (var zip = new ZipOutputStream(Files.newOutputStream(archive))) {
                 zip.putNextEntry(new ZipEntry("database.json")); zip.write(json); zip.closeEntry();
                 for (String key : keys) {
-                    zip.putNextEntry(new ZipEntry("files/" + key)); Files.copy(media.path(key), zip); zip.closeEntry();
+                    zip.putNextEntry(new ZipEntry("files/" + key));
+                    var digest = java.security.MessageDigest.getInstance("SHA-256");
+                    try (var input = new java.security.DigestInputStream(Files.newInputStream(media.path(key)), digest)) { input.transferTo(zip); }
+                    zip.closeEntry();
+                    if (!HexFormat.of().formatHex(digest.digest()).equals(expected.get(key)))
+                        throw new ResponseStatusException(HttpStatus.CONFLICT, "Un adjunto cambió durante la copia. Inténtalo de nuevo");
                 }
-                if (Files.size(archive) > MAX_ARCHIVE) throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "La copia supera 500 MB");
             }
+            if (Files.size(archive) > MAX_ARCHIVE) throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "La copia supera 500 MB");
             return archive;
-        } catch (IOException error) {
+        } catch (IOException | java.security.NoSuchAlgorithmException error) {
             if (directory != null) cleanup(directory);
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "No se pudo crear la copia ZIP", error);
         } catch (RuntimeException error) {

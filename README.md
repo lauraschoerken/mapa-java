@@ -22,11 +22,11 @@ Configura `ADMIN_EMAIL` antes del arranque. Si esa cuenta no existe, configura t
 
 La copia JSON incluye todas las tablas de datos, hashes de contrasenas y diarios privados. No esta cifrada: protege el archivo externamente. Revisa y confirma antes de combinar o reemplazar; la restauracion es transaccional y cierra todas las sesiones. Reemplazar exige conservar el administrador configurado.
 
-La copia ZIP completa incluye `database.json` y los adjuntos en `files/`, hasta 500 MB (JSON hasta 50 MB). `GET /api/admin/backup/archive` exporta; POST multipart a `/archive/preview` o `/archive/restore` recibe `file`, y restaurar exige `mode` y `confirmation=RESTAURAR`. Se validan rutas, tamanos, formato y SHA-256 antes de instalar archivos. El JSON version 2 incluye metadatos de adjuntos, no sus bytes; restaurarlo exige que los archivos sigan en el servidor. Se admiten copias JSON anteriores, con iconos por defecto y sin adjuntos.
+La copia ZIP completa incluye `database.json` y los adjuntos en `files/`, hasta 500 MB (JSON hasta 50 MB). `GET /api/admin/backup/archive` exporta; POST multipart a `/archive/preview` o `/archive/restore` recibe `file`, y restaurar exige `mode` y `confirmation=RESTAURAR`. Se validan rutas, tamanos, formato y SHA-256 antes de instalar archivos. El JSON version 3 (18 tablas, con invitaciones) incluye metadatos de adjuntos, no sus bytes; restaurarlo exige que los archivos sigan en el servidor. Se admiten copias JSON anteriores, con iconos por defecto y sin adjuntos.
 
 ## Fotos, facturas e iconos
 
-Cada visita admite hasta 12 archivos de 8 MB: fotos JPG/PNG y facturas JPG/PNG/PDF. Se guardan en `MEDIA_DIR` (por defecto `./data/media`), nunca en Git ni en servicios externos. Los enlaces `/api/attachments/{id}` requieren sesion y permiso de propietario, destinatario o miembro actual del grupo; los PDF se descargan, no se incrustan. Se conservan los bytes y metadatos originales.
+Cada visita admite hasta 40 archivos de 8 MB: fotos JPG/PNG y facturas JPG/PNG/PDF. Se guardan en `MEDIA_DIR` (por defecto `./data/media`), nunca en Git ni en servicios externos. Los enlaces `/api/attachments/{id}` requieren sesion y permiso de propietario, destinatario o miembro actual del grupo; los PDF se descargan, no se incrustan. Se conservan los bytes y metadatos originales.
 
 Los endpoints de alta/edicion de visitas y de `/places/entry` admiten multipart con una parte JSON `visit` o `entry`, y partes `photos`/`receipts`. La visita, archivos y colaboracion se guardan en una transaccion; un fallo revierte los cambios y archivos nuevos. Compartir fotos y facturas requiere permisos independientes `includePhotos`/`includeReceipts`, desactivados por defecto. Las copias compartidas sobreviven a borrar la visita original; retirar la ultima referencia elimina el archivo.
 
@@ -41,13 +41,22 @@ Ese mismo volumen conserva `/app/data/media`. No borres el volumen al actualizar
 
 `GET /api/health` es publico, comprueba la conexion a la base y no crea sesiones. El healthcheck del contenedor utiliza ese endpoint, no el de CSRF.
 
+## Almacenamiento y copias del servidor
+
+- `STORAGE_REQUIRE_MARKER=true` impide arrancar si falta `DATA_DIR`, su marca `.entre-sitios-storage` o `mapa.mv.db`, o si la base o `MEDIA_DIR` quedan fuera de `DATA_DIR`. Una base nueva exige `ALLOW_NEW_DATABASE=true` solo en el primer arranque.
+- `BACKUP_DIR` (con marca `.entre-sitios-backups`) recibe copias `entre-sitios-server-*.zip` + `.zip.sha256`. Cada copia contiene un `BACKUP TO` nativo de H2, los adjuntos del mismo instante y un manifiesto SHA-256, y se verifica antes de publicarse. Con `BACKUP_ENABLED=true` se programan con `BACKUP_CRON`/`BACKUP_ZONE` y se conservan `BACKUP_RETENTION` copias.
+- `GET /api/admin/storage` (solo administrador) devuelve el estado de almacenamiento y de las copias.
+- Comandos del operador: `java -jar /app/app.jar backup-now | backup-status | verify-backup <zip> [dir] | inspect-data <dir>`. Escriben JSON y salen con 0 (ok), 1 (fallo) o 2 (uso). `backup-now` y `backup-status` hablan con la API en marcha por un socket Unix local (`BACKUP_CONTROL_SOCKET`).
+
+Guia de despliegue en el disco de 4 TB: [mapa-react/docs/GUIA-CASAOS-ALMACENAMIENTO-Y-BACKUPS.md](https://github.com/lauraschoerken/mapa-react/blob/master/docs/GUIA-CASAOS-ALMACENAMIENTO-Y-BACKUPS.md).
+
 ## Pruebas
 
 ```powershell
 mvn verify -B -ntp
 ```
 
-38 pruebas cubren seguridad, CSRF, aislamiento entre cuentas, direcciones y categorias, visitas y medias, migraciones, rutas y progreso, compartir, listas y revocacion, presencias precisas sin notas inventadas, importacion atomica, backup/combinacion/restauracion y rollback. Los proveedores de mapas se prueban con un servidor HTTP local, sin peticiones externas. Todas las bases de prueba son H2 en memoria.
+53 pruebas cubren seguridad, CSRF, aislamiento entre cuentas, direcciones y categorias, visitas y medias, migraciones, rutas y progreso, compartir, listas y revocacion, presencias precisas sin notas inventadas, importacion atomica, backup/combinacion/restauracion y rollback, comprobaciones de arranque y copias del servidor (captura con borrados simultaneos, destinos invalidos, paquetes manipulados, retencion y socket local). Los proveedores de mapas se prueban con un servidor HTTP local, sin peticiones externas. Las bases de prueba son H2 en memoria, salvo las de copias del servidor, que usan H2 en archivo en un directorio temporal.
 
 GitHub Actions ejecuta esas pruebas, publica ambas arquitecturas y verifica las imagenes publicadas, su acceso HTTP, healthcheck sin cookies y usuario no root. La integracion completa con Nginx, datos persistentes y frontend se prueba en el repositorio `mapa-react`.
 Las imagenes tambien se limitan a 20 megapixeles y 10.000 pixeles por lado para acotar el uso de memoria; no se redimensionan ni se eliminan sus metadatos.

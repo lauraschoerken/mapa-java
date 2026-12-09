@@ -105,11 +105,11 @@ class VisitMediaTest {
                 .with(request -> { request.setMethod("PUT"); return request; }).with(user(email)).with(csrf())).andExpect(status().isBadRequest());
             assertThat(atlas.visits(email, visit.placeId).get(0).rating).isEqualTo(7);
         }
-        assertThatThrownBy(() -> media.add(email, visit.placeId, visit.id, Collections.nCopies(11, photo()), List.of()))
+        assertThatThrownBy(() -> media.add(email, visit.placeId, visit.id, Collections.nCopies(AttachmentService.MAX_COUNT - 1, photo()), List.of()))
             .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
         assertThat(media.views(List.of(visit)).get(0).attachments()).hasSize(2);
-        media.add(email, visit.placeId, visit.id, Collections.nCopies(10, photo()), List.of());
-        assertThat(media.views(List.of(visit)).get(0).attachments()).hasSize(12);
+        media.add(email, visit.placeId, visit.id, Collections.nCopies(AttachmentService.MAX_COUNT - 2, photo()), List.of());
+        assertThat(media.views(List.of(visit)).get(0).attachments()).hasSize(AttachmentService.MAX_COUNT);
         assertThatThrownBy(() -> media.add(email, visit.placeId, visit.id, List.of(photo()), List.of()))
             .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
         long boundaryPlace = atlas.savePlace(email, null, placeInput()).id();
@@ -206,6 +206,54 @@ class VisitMediaTest {
         assertThat(path).doesNotExist();
         assertThat(backups.preview(backups.export()).rows()).isEqualTo(before);
     }
+    @Test void invitedMembersSeeListReviewsAndPhotosButNeverReceipts() throws Exception {
+        String owner = account(), friend = account(), outsider = account();
+        var visit = add(owner);
+        Long list = lists.create(owner, "Comida", "🍣");
+        lists.add(owner, list, visit.placeId);
+        var attachments = media.views(List.of(visit)).get(0).attachments();
+        var photoUrl = attachments.stream().filter(item -> item.kind() == AttachmentService.Kind.PHOTO).findFirst().orElseThrow().url();
+        var receiptUrl = attachments.stream().filter(item -> item.kind() == AttachmentService.Kind.RECEIPT).findFirst().orElseThrow().url();
+        mvc.perform(post("/api/lists/" + list + "/members").with(user(owner)).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"email\":\"" + friend + "\"}")).andExpect(status().isNoContent());
+        mvc.perform(get(photoUrl).with(user(friend))).andExpect(status().isNotFound());
+        mvc.perform(post("/api/invitations/lists/" + list).with(user(friend)).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"accept\":true}")).andExpect(status().isNoContent());
+        mvc.perform(get("/api/lists/" + list).with(user(friend))).andExpect(status().isOk())
+            .andExpect(jsonPath("$.icon").value("🍣")).andExpect(jsonPath("$.places[0].reviews[0].rating").value(7))
+            .andExpect(jsonPath("$.places[0].reviews[0].photos.length()").value(1))
+            .andExpect(jsonPath("$.places[0].reviews[0].companions").doesNotExist())
+            .andExpect(jsonPath("$.places[0].reviews[0].cost").doesNotExist());
+        mvc.perform(get(photoUrl).with(user(friend))).andExpect(status().isOk());
+        mvc.perform(get(receiptUrl).with(user(friend))).andExpect(status().isNotFound());
+        mvc.perform(delete("/api/lists/" + list + "/membership").with(user(friend)).with(csrf())).andExpect(status().isNoContent());
+        mvc.perform(get(photoUrl).with(user(friend))).andExpect(status().isNotFound());
+
+        String group = mvc.perform(post("/api/groups").with(user(owner)).with(csrf()).contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Familia\"}"))
+            .andReturn().getResponse().getContentAsString();
+        long groupId = mapper.readTree(group).get("id").asLong();
+        mvc.perform(post("/api/groups/" + groupId + "/invitations").with(user(friend)).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"email\":\"" + outsider + "\"}")).andExpect(status().isNotFound());
+        mvc.perform(post("/api/groups/" + groupId + "/invitations").with(user(owner)).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"email\":\"" + friend + "\"}")).andExpect(status().isNoContent());
+        mvc.perform(post("/api/groups/" + groupId + "/invitations").with(user(owner)).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"email\":\"" + friend + "\"}")).andExpect(status().isConflict());
+        mvc.perform(get("/api/invitations").with(user(friend))).andExpect(jsonPath("$.groups[0].id").value(groupId));
+        mvc.perform(post("/api/invitations/groups/" + groupId).with(user(friend)).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"accept\":true}")).andExpect(status().isNoContent());
+        mvc.perform(post("/api/groups/" + groupId + "/lists").with(user(owner)).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"listId\":" + list + "}")).andExpect(status().isNoContent());
+        mvc.perform(get("/api/groups/" + groupId + "/details").with(user(friend))).andExpect(jsonPath("$.members.length()").value(2))
+            .andExpect(jsonPath("$.lists[0].id").value(list)).andExpect(jsonPath("$.pending.length()").value(0));
+        mvc.perform(get(photoUrl).with(user(friend))).andExpect(status().isOk());
+        mvc.perform(get(receiptUrl).with(user(friend))).andExpect(status().isNotFound());
+        mvc.perform(get("/api/groups/" + groupId + "/details").with(user(outsider))).andExpect(status().isNotFound());
+        mvc.perform(delete("/api/groups/" + groupId + "/lists/" + list).with(user(owner)).with(csrf())).andExpect(status().isNoContent());
+        mvc.perform(get("/api/lists/" + list).with(user(friend))).andExpect(status().isNotFound());
+        mvc.perform(post("/api/invitations/groups/" + groupId).with(user(outsider)).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"accept\":true}")).andExpect(status().isNotFound());
+        assertThatThrownBy(() -> lists.create(owner, "Mal", "abc")).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+    }
     @Test void zipRejectsTraversalMissingFilesAndTamperingAndAcceptsLegacyJson() throws Exception {
         String email = account(); var visit = add(email);
         var snapshot = mapper.readValue(mapper.writeValueAsBytes(backups.export()), BackupService.Snapshot.class);
@@ -218,13 +266,15 @@ class VisitMediaTest {
         assertThatThrownBy(() -> archives.preview(archive(snapshot, files))).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
         var tooMany = mapper.readValue(mapper.writeValueAsBytes(backups.export()), BackupService.Snapshot.class);
         var attachment = tooMany.tables().get("visit_attachments").stream().filter(row -> visit.id.toString().equals(String.valueOf(row.get("visit_id")))).findFirst().orElseThrow();
-        for (int index = 0; index < 11; index++) {
+        for (int index = 0; index < AttachmentService.MAX_COUNT - 1; index++) {
             var duplicate = new LinkedHashMap<>(attachment); duplicate.put("id", 900000L + index); tooMany.tables().get("visit_attachments").add(duplicate);
         }
         assertThatThrownBy(() -> backups.preview(tooMany, false)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
-        snapshot.tables().remove("visit_attachments"); snapshot.tables().get("place_lists").forEach(row -> row.remove("icon"));
+        snapshot.tables().remove("visit_attachments"); snapshot.tables().remove("group_invitations");
+        snapshot.tables().get("place_lists").forEach(row -> row.remove("icon")); snapshot.tables().get("list_users").forEach(row -> row.remove("state"));
         var legacy = new BackupService.Snapshot(snapshot.format(), 1, snapshot.tables());
         assertThat(backups.preview(legacy).rows()).isPositive();
         assertThat(backups.normalize(legacy).tables().get("place_lists")).allSatisfy(row -> assertThat(row.get("icon")).isEqualTo("none"));
+        assertThat(backups.normalize(legacy).version()).isEqualTo(3);
     }
 }

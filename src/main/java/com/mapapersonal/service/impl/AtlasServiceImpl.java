@@ -36,16 +36,18 @@ public class AtlasServiceImpl implements AtlasService {
         Long ownerId = owner(email);
         Map<Long, VisitRepository.RatingSummary> summaries = visits.ratingsByOwner(ownerId).stream()
             .collect(Collectors.toMap(VisitRepository.RatingSummary::getPlaceId, Function.identity()));
-        return places.findByOwnerIdOrderByIdDesc(ownerId).stream().map(place -> view(place, summaries.get(place.id))).toList();
+        Map<Long, List<String>> photos = media.placePhotos(ownerId, null, PHOTO_PREVIEWS);
+        return places.findByOwnerIdOrderByIdDesc(ownerId).stream().map(place -> view(place, summaries.get(place.id), photos.getOrDefault(place.id, List.of()))).toList();
     }
-    private PlaceView view(Place place, VisitRepository.RatingSummary summary) {
+    private static final int PHOTO_PREVIEWS = 8;
+    private PlaceView view(Place place, VisitRepository.RatingSummary summary, List<String> photos) {
         Ratings ratings = summary == null ? new Ratings(0, null, null, null, null)
             : new Ratings(summary.getVisitCount(), summary.getOverall(), summary.getFood(), summary.getAtmosphere(), summary.getService());
         return new PlaceView(place.id, place.name, place.category, place.address, place.latitude, place.longitude,
             place.status, place.notes, place.favorite, place.recurrent, ratings,
             new AddressParts(place.street, place.streetNumber, place.district, place.city, place.region, place.postalCode, place.country, place.addressExtra),
             place.customCategoryId, place.customCategoryId == null ? null :
-                categories.findByIdAndOwnerId(place.customCategoryId, place.ownerId).orElseThrow(this::notFound).name);
+                categories.findByIdAndOwnerId(place.customCategoryId, place.ownerId).orElseThrow(this::notFound).name, photos);
     }
     public Place place(String email, Long id) { return places.findByIdAndOwnerId(id, owner(email)).orElseThrow(this::notFound); }
 
@@ -83,7 +85,7 @@ public class AtlasServiceImpl implements AtlasService {
         places.save(place);
         VisitRepository.RatingSummary summary = visits.ratingsByOwner(place.ownerId).stream()
             .filter(item -> item.getPlaceId().equals(place.id)).findFirst().orElse(null);
-        return view(place, summary);
+        return view(place, summary, id == null ? List.of() : media.placePhotos(place.ownerId, place.id, PHOTO_PREVIEWS).getOrDefault(place.id, List.of()));
     }
     public void deletePlace(String email, Long id) {
         Place place = place(email, id);

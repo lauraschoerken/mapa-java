@@ -27,12 +27,15 @@ public class AttachmentService {
     public record Content(Path path, AttachmentView view) {}
     private record Upload(String name, Kind kind, String type, String extension, byte[] bytes) {}
     public static final int MAX_FILE = 8 * 1024 * 1024;
-    public static final int MAX_COUNT = 12;
+    public static final int MAX_COUNT = 40;
     private static final Logger log = LoggerFactory.getLogger(AttachmentService.class);
     private final JdbcTemplate db;
     private final Path root;
     private final java.util.concurrent.locks.ReentrantLock[] locks = java.util.stream.IntStream.range(0, 64)
         .mapToObj(index -> new java.util.concurrent.locks.ReentrantLock()).toArray(java.util.concurrent.locks.ReentrantLock[]::new);
+    private final java.util.concurrent.locks.ReentrantReadWriteLock captureGate = new java.util.concurrent.locks.ReentrantReadWriteLock();
+    private final Set<String> deferred = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private int captures;
     public AttachmentService(JdbcTemplate db, @Value("${media.directory:./data/media}") String directory) {
         this.db = db; this.root = Path.of(directory).toAbsolutePath().normalize();
     }
@@ -47,10 +50,14 @@ public class AttachmentService {
             Long.class, visitId, placeId, owner(email)) != 1) throw missing();
         if (db.queryForList("SELECT id FROM visits WHERE id=? FOR UPDATE", Long.class, visitId).isEmpty()) throw missing();
     }
+    public static boolean validKey(String key) {
+        return key != null && key.matches("[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\\.(jpg|png|pdf)");
+    }
     public Path path(String key) {
-        if (key == null || !key.matches("[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\\.(jpg|png|pdf)")) throw invalid();
+        if (!validKey(key)) throw invalid();
         return root.resolve(key);
     }
+    public Path root() { return root; }
     public Path temporary(String prefix) throws IOException { Files.createDirectories(root); return Files.createTempDirectory(root, prefix); }
     public static String digest(byte[] bytes) {
         try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)); }
@@ -100,17 +107,37 @@ public class AttachmentService {
             @Override public void afterCompletion(int status) { if (status != STATUS_COMMITTED) files.forEach(AttachmentService.this::deleteFile); }
         });
     }
+    public interface Capture extends AutoCloseable { @Override void close(); }
+    /** While a capture is open, unreferenced files are kept and deleted when the last capture closes. Writes are never blocked. */
+    public Capture capture() {
+        captureGate.writeLock().lock();
+        try { captures++; } finally { captureGate.writeLock().unlock(); }
+        var closed = new java.util.concurrent.atomic.AtomicBoolean();
+        return () -> { if (closed.compareAndSet(false, true)) release(); };
+    }
+    private void release() {
+        boolean last;
+        captureGate.writeLock().lock();
+        try { last = --captures == 0; } finally { captureGate.writeLock().unlock(); }
+        if (!last) return;
+        List<String> pending = new ArrayList<>(deferred);
+        deferred.removeAll(pending);
+        pending.forEach(this::removeIfUnreferenced);
+    }
+    private void removeIfUnreferenced(String key) {
+        captureGate.readLock().lock();
+        try {
+            if (captures > 0) { deferred.add(key); return; }
+            var lock = locks[Math.floorMod(key.hashCode(), locks.length)];
+            lock.lock();
+            try {
+                if (db.queryForObject("SELECT COUNT(*) FROM visit_attachments WHERE storage_key=?", Long.class, key) == 0) deleteFile(path(key));
+            } finally { lock.unlock(); }
+        } finally { captureGate.readLock().unlock(); }
+    }
     public void cleanupAfterCommit(Collection<String> keys) {
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override public void afterCommit() {
-                for (String key : new HashSet<>(keys)) {
-                    var lock = locks[Math.floorMod(key.hashCode(), locks.length)];
-                    lock.lock();
-                    try {
-                        if (db.queryForObject("SELECT COUNT(*) FROM visit_attachments WHERE storage_key=?", Long.class, key) == 0) deleteFile(path(key));
-                    } finally { lock.unlock(); }
-                }
-            }
+            @Override public void afterCommit() { new HashSet<>(keys).forEach(AttachmentService.this::removeIfUnreferenced); }
         });
     }
     public void lockFiles(Set<String> keys) {
@@ -135,7 +162,7 @@ public class AttachmentService {
     public void add(String email, long placeId, long visitId, List<MultipartFile> photos, List<MultipartFile> receipts) {
         visit(email, placeId, visitId);
         int count = db.queryForObject("SELECT COUNT(*) FROM visit_attachments WHERE visit_id=?", Integer.class, visitId);
-        if (count + photos.size() + receipts.size() > MAX_COUNT) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Cada visita admite hasta 12 archivos");
+        if (count + photos.size() + receipts.size() > MAX_COUNT) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Cada visita admite hasta 40 archivos");
         List<Path> created = new ArrayList<>(); rollbackFiles(created);
         long ownerId = owner(email);
         for (Kind kind : Kind.values()) {
@@ -154,6 +181,25 @@ public class AttachmentService {
         long id = row.getLong("id");
         return new AttachmentView(id, Kind.valueOf(row.getString("kind")), row.getString("name"), row.getString("content_type"),
             row.getLong("size"), "/api/attachments/" + id);
+    }
+    public Map<Long, List<String>> placePhotos(long ownerId, Long placeId, int limit) {
+        Map<Long, List<String>> photos = new HashMap<>();
+        db.query("""
+            SELECT v.place_id, a.id FROM visit_attachments a JOIN visits v ON v.id=a.visit_id JOIN places p ON p.id=v.place_id
+            WHERE p.owner_id=?""" + (placeId == null ? "" : " AND p.id=?") + " AND a.kind='PHOTO' ORDER BY v.visited_on DESC, v.id DESC, a.id",
+            (org.springframework.jdbc.core.RowCallbackHandler) row -> {
+            var urls = photos.computeIfAbsent(row.getLong(1), ignored -> new ArrayList<>());
+            if (urls.size() < limit) urls.add("/api/attachments/" + row.getLong(2));
+        }, placeId == null ? new Object[]{ownerId} : new Object[]{ownerId, placeId});
+        return photos;
+    }
+    public Map<Long, List<AttachmentView>> visitPhotos(Collection<Long> visitIds) {
+        if (visitIds.isEmpty()) return Map.of();
+        Map<Long, List<AttachmentView>> photos = new HashMap<>();
+        db.query("SELECT * FROM visit_attachments WHERE kind='PHOTO' AND visit_id IN (" + String.join(",", Collections.nCopies(visitIds.size(), "?")) + ") ORDER BY id",
+            (org.springframework.jdbc.core.RowCallbackHandler) row -> photos.computeIfAbsent(row.getLong("visit_id"), ignored -> new ArrayList<>()).add(view(row)),
+            visitIds.toArray());
+        return photos;
     }
     public List<AttachmentView> shared(long reviewId) {
         return db.query("SELECT * FROM visit_attachments WHERE shared_review_id=? ORDER BY id", (row, index) -> view(row), reviewId);
@@ -181,8 +227,11 @@ public class AttachmentService {
         var rows = db.query("""
             SELECT a.* FROM visit_attachments a LEFT JOIN shared_reviews r ON r.id=a.shared_review_id
             LEFT JOIN group_places gp ON gp.id=r.group_place_id WHERE a.id=? AND (a.owner_id=? OR
-            r.recipient_id=? OR EXISTS(SELECT 1 FROM group_members m WHERE m.group_id=gp.group_id AND m.user_id=?))
-            """, (row, index) -> new Content(path(row.getString("storage_key")), view(row)), id, userId, userId, userId);
+            r.recipient_id=? OR EXISTS(SELECT 1 FROM group_members m WHERE m.group_id=gp.group_id AND m.user_id=?)
+            OR (a.kind='PHOTO' AND EXISTS(SELECT 1 FROM visits v JOIN list_places lp ON lp.place_id=v.place_id WHERE v.id=a.visit_id AND (
+                EXISTS(SELECT 1 FROM list_users u WHERE u.list_id=lp.list_id AND u.user_id=? AND u.state='ACCEPTED')
+                OR EXISTS(SELECT 1 FROM list_groups g JOIN group_members m ON m.group_id=g.group_id WHERE g.list_id=lp.list_id AND m.user_id=?)))))
+            """, (row, index) -> new Content(path(row.getString("storage_key")), view(row)), id, userId, userId, userId, userId, userId);
         if (rows.isEmpty()) throw missing();
         Content content = rows.get(0);
         if (!Files.isRegularFile(content.path())) { log.error("Stored attachment is missing"); throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "No se encuentra el archivo guardado"); }
