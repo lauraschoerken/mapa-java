@@ -31,14 +31,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @TestMethodOrder(MethodOrderer.MethodName.class)
 class ServerBackupTest {
-    static final Path ROOT = temporary(), DATA = ROOT.resolve("data"), BACKUPS = ROOT.resolve("backups");
+    static final Path ROOT = temporary(), DATA = ROOT.resolve("data"), MEDIA = ROOT.resolve("media"), BACKUPS = ROOT.resolve("backups");
     static Path temporary() {
         try { return Files.createTempDirectory("entre-sitios-server-backup-"); }
         catch (IOException error) { throw new UncheckedIOException(error); }
     }
     @DynamicPropertySource static void properties(DynamicPropertyRegistry properties) {
         properties.add("spring.datasource.url", () -> "jdbc:h2:file:" + DATA.resolve("mapa") + ";DB_CLOSE_ON_EXIT=FALSE");
-        properties.add("media.directory", () -> DATA.resolve("media").toString());
+        properties.add("media.directory", MEDIA::toString);
         properties.add("storage.data-directory", DATA::toString);
         properties.add("backup.directory", BACKUPS::toString);
     }
@@ -102,6 +102,20 @@ class ServerBackupTest {
     ServerBackupService service(Path directory, long minFree, boolean schedule) {
         return new ServerBackupService(db, media, mapper, "jdbc:h2:file:" + DATA.resolve("mapa"), "sa", "", directory.toString(), schedule,
             "0 15 2 * * *", "UTC", 2, minFree, 26, DATA.toString(), true, "4 TB");
+    }
+
+    @Test void externalMediaMarkerIsIncludedInStorageStatus() throws Exception {
+        Files.createDirectories(MEDIA);
+        Path dataMarker = DATA.resolve(StoragePreflight.MARKER), mediaMarker = MEDIA.resolve(StoragePreflight.MARKER);
+        Files.createFile(dataMarker);
+        try {
+            assertThat(service(BACKUPS, 0, false).storage().markerPresent()).isFalse();
+            Files.createFile(mediaMarker);
+            assertThat(service(BACKUPS, 0, false).storage().markerPresent()).isTrue();
+        } finally {
+            Files.deleteIfExists(dataMarker);
+            Files.deleteIfExists(mediaMarker);
+        }
     }
 
     @Test void a_copyContainsSameInstantDatabaseAndSharedFilesOnceAndRestoresIntoANewDirectory() throws Exception {
@@ -271,7 +285,7 @@ class ServerBackupTest {
         mvc.perform(get("/api/admin/storage").with(user("server-backup-admin@example.test").roles("USER", "ADMIN")))
             .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
             .andExpect(jsonPath("$.dataDirectory").value(DATA.toAbsolutePath().normalize().toString()))
-            .andExpect(jsonPath("$.mediaDirectory").value(DATA.resolve("media").toAbsolutePath().normalize().toString()))
+            .andExpect(jsonPath("$.mediaDirectory").value(MEDIA.toAbsolutePath().normalize().toString()))
             .andExpect(jsonPath("$.space.usableBytes").isNumber())
             .andExpect(jsonPath("$.backup.configured").value(true))
             .andExpect(jsonPath("$.backup.scheduleEnabled").value(false))

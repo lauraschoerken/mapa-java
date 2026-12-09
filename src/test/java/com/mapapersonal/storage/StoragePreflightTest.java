@@ -45,8 +45,20 @@ class StoragePreflightTest {
             .hasMessageContaining("DATABASE_URL");
         assertThatThrownBy(() -> StoragePreflight.check(settings(data, "jdbc:h2:mem:x", data.resolve("media"), false)))
             .hasMessageContaining("DATABASE_URL");
-        assertThatThrownBy(() -> StoragePreflight.check(settings(data, url(data), root.resolve("other-disk"), false)))
-            .hasMessageContaining("MEDIA_DIR");
+    }
+
+    @Test void externalMediaRequiresItsOwnExistingWritableMarkedDirectory() throws Exception {
+        Path data = Files.createDirectories(root.resolve("data"));
+        Files.writeString(data.resolve(StoragePreflight.MARKER), "");
+        Files.writeString(data.resolve("mapa.mv.db"), "synthetic");
+        Path media = root.resolve("external-media");
+        assertThatThrownBy(() -> StoragePreflight.check(settings(data, url(data), media, false))).hasMessageContaining("MEDIA_DIR");
+        Files.createDirectory(media);
+        assertThatThrownBy(() -> StoragePreflight.check(settings(data, url(data), media, false))).hasMessageContaining(StoragePreflight.MARKER);
+        Files.writeString(media.resolve(StoragePreflight.MARKER), "");
+        assertThatCode(() -> StoragePreflight.check(settings(data, url(data), media, false))).doesNotThrowAnyException();
+        Files.delete(media.resolve(StoragePreflight.MARKER));
+        assertThatThrownBy(() -> StoragePreflight.check(settings(data, url(data), media, true))).hasMessageContaining(StoragePreflight.MARKER);
     }
 
     @Test void newInstallIsAnExplicitOneTimeOptIn() throws Exception {

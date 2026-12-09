@@ -43,7 +43,7 @@ Ese mismo volumen conserva `/app/data/media`. No borres el volumen al actualizar
 
 ## Almacenamiento y copias del servidor
 
-- `STORAGE_REQUIRE_MARKER=true` impide arrancar si falta `DATA_DIR`, su marca `.entre-sitios-storage` o `mapa.mv.db`, o si la base o `MEDIA_DIR` quedan fuera de `DATA_DIR`. Una base nueva exige `ALLOW_NEW_DATABASE=true` solo en el primer arranque.
+- `STORAGE_REQUIRE_MARKER=true` impide arrancar si falta `DATA_DIR`, su marca `.entre-sitios-storage` o `mapa.mv.db`, o si la base queda fuera de `DATA_DIR`. Un `MEDIA_DIR` separado debe existir, ser escribible y tener su propia marca `.entre-sitios-storage`. Una base nueva exige `ALLOW_NEW_DATABASE=true` solo en el primer arranque.
 - `BACKUP_DIR` (con marca `.entre-sitios-backups`) recibe copias `entre-sitios-server-*.zip` + `.zip.sha256`. Cada copia contiene un `BACKUP TO` nativo de H2, los adjuntos del mismo instante y un manifiesto SHA-256, y se verifica antes de publicarse. Con `BACKUP_ENABLED=true` se programan con `BACKUP_CRON`/`BACKUP_ZONE` y se conservan `BACKUP_RETENTION` copias.
 - `GET /api/admin/storage` (solo administrador) devuelve el estado de almacenamiento y de las copias.
 - Comandos del operador: `java -jar /app/app.jar backup-now | backup-status | verify-backup <zip> [dir] | inspect-data <dir>`. Escriben JSON y salen con 0 (ok), 1 (fallo) o 2 (uso). `backup-now` y `backup-status` hablan con la API en marcha por un socket Unix local (`BACKUP_CONTROL_SOCKET`).
@@ -56,7 +56,7 @@ Guia de despliegue en el disco de 4 TB: [mapa-react/docs/GUIA-CASAOS-ALMACENAMIE
 mvn verify -B -ntp
 ```
 
-53 pruebas cubren seguridad, CSRF, aislamiento entre cuentas, direcciones y categorias, visitas y medias, migraciones, rutas y progreso, compartir, listas y revocacion, presencias precisas sin notas inventadas, importacion atomica, backup/combinacion/restauracion y rollback, comprobaciones de arranque y copias del servidor (captura con borrados simultaneos, destinos invalidos, paquetes manipulados, retencion y socket local). Los proveedores de mapas se prueban con un servidor HTTP local, sin peticiones externas. Las bases de prueba son H2 en memoria, salvo las de copias del servidor, que usan H2 en archivo en un directorio temporal.
+Las pruebas cubren seguridad, CSRF, aislamiento entre cuentas, direcciones y categorias, visitas y medias, migraciones, rutas y progreso, compartir, listas y revocacion, presencias precisas sin notas inventadas, importacion atomica, backup/combinacion/restauracion y rollback, comprobaciones de arranque y copias del servidor (captura con borrados simultaneos, destinos invalidos, paquetes manipulados, retencion y socket local). Los proveedores de mapas se prueban con un servidor HTTP local, sin peticiones externas. Las bases de prueba son H2 en memoria, salvo las de copias del servidor, que usan H2 en archivo en un directorio temporal.
 
 GitHub Actions ejecuta esas pruebas, publica ambas arquitecturas y verifica las imagenes publicadas, su acceso HTTP, healthcheck sin cookies y usuario no root. La integracion completa con Nginx, datos persistentes y frontend se prueba en el repositorio `mapa-react`.
 Las imagenes tambien se limitan a 20 megapixeles y 10.000 pixeles por lado para acotar el uso de memoria; no se redimensionan ni se eliminan sus metadatos.

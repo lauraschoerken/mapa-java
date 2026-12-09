@@ -50,8 +50,13 @@ public class StoragePreflight implements ApplicationListener<ApplicationEnvironm
         Path database = databaseFile(settings.databaseUrl());
         if (database == null || !database.startsWith(data))
             throw new IllegalStateException("DATABASE_URL debe ser un fichero H2 dentro de DATA_DIR");
-        if (!settings.mediaDirectory().startsWith(data))
-            throw new IllegalStateException("MEDIA_DIR debe estar dentro de DATA_DIR para conservar la base y los adjuntos juntos");
+        Path media = settings.mediaDirectory();
+        if (!media.startsWith(data)) {
+            if (!Files.isDirectory(media)) throw new IllegalStateException("MEDIA_DIR " + media + " no existe. Revisa el montaje del disco de adjuntos");
+            if (!Files.isRegularFile(media.resolve(MARKER), LinkOption.NOFOLLOW_LINKS))
+                throw new IllegalStateException("Falta la marca " + MARKER + " en MEDIA_DIR " + media);
+            if (!Files.isWritable(media)) throw new IllegalStateException("MEDIA_DIR no admite escritura para el proceso (UID/GID 10001)");
+        }
         if (!Files.isWritable(data)) throw new IllegalStateException("DATA_DIR no admite escritura para el proceso (UID/GID 10001)");
         boolean exists = Files.isRegularFile(database);
         if (exists && settings.allowNewDatabase())

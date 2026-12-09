@@ -271,9 +271,11 @@ public class ServerBackupService {
         Long databaseBytes = null;
         try { if (database != null && Files.isRegularFile(database)) databaseBytes = Files.size(database); } catch (IOException ignored) { databaseBytes = null; }
         var totals = db.queryForMap("SELECT COUNT(*) AS files, COALESCE(SUM(size),0) AS bytes FROM (SELECT DISTINCT storage_key, size FROM visit_attachments) t");
-        Path base = Files.isDirectory(media.root()) ? media.root() : dataDirectory;
+        boolean markers = Files.isRegularFile(dataDirectory.resolve(StoragePreflight.MARKER), LinkOption.NOFOLLOW_LINKS)
+            && (media.root().startsWith(dataDirectory)
+                || Files.isRegularFile(media.root().resolve(StoragePreflight.MARKER), LinkOption.NOFOLLOW_LINKS));
         return new Storage(label.isBlank() ? null : label, dataDirectory.toString(), database == null ? null : database.toString(), databaseBytes,
             media.root().toString(), ((Number) totals.get("FILES")).longValue(), ((Number) totals.get("BYTES")).longValue(), markerRequired,
-            Files.isRegularFile(dataDirectory.resolve(StoragePreflight.MARKER)), Files.isDirectory(base) ? space(base) : null, status());
+            markers, Files.isDirectory(dataDirectory) ? space(dataDirectory) : null, status());
     }
 }
